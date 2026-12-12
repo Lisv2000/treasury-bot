@@ -562,11 +562,11 @@ class TInvestAPI:
 
 # ─── Тест ───
 if __name__ == "__main__":
-    import sys
-    token = os.environ.get("TINVEST_TOKEN") or sys.argv[1] if len(sys.argv) > 1 else None
+    token = os.environ.get("TINVEST_TOKEN")
     if not token:
-        print("Укажите токен: python tinvest_api.py <TOKEN>")
-        sys.exit(1)
+        print("Задайте токен в переменной окружения TINVEST_TOKEN. "
+              "Не передавайте его аргументом: он попадёт в историю команд и список процессов.")
+        raise SystemExit(1)
     api = TInvestAPI(token=token, sandbox=True)
     acc = api.ensure_account()
     print(f"Счёт: {acc}")

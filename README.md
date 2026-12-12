@@ -65,22 +65,25 @@ cd treasury-bot
 pip install -r requirements.txt
 ```
 
-Секреты задаются переменными окружения **или** файлом `v1/secrets.local.json`
-(он в `.gitignore`, в репозиторий не попадает):
-
-```bash
-export TINVEST_TOKEN="t...."
-export TREASURY_ACCOUNT_ID="0000000000"
-export TG_BOT_TOKEN="123456789:AA..."
-export TG_CHAT_ID="000000000"
-```
-
-Либо:
+Секреты хранятся в файле `v1/secrets.local.json` — он в `.gitignore` и в репозиторий
+не попадает:
 
 ```bash
 cp config.example.json v1/secrets.local.json
-# заполнить значения
+# открыть файл и заполнить значения
 ```
+
+Переменные окружения тоже поддерживаются, но не вписывайте токен прямо в командную
+строку: он останется в истории shell. Если нужен именно экспорт — читайте значение
+без эха:
+
+```bash
+read -rs TINVEST_TOKEN && export TINVEST_TOKEN
+```
+
+Права на файл секретов — только у владельца. На Linux/macOS:
+`chmod 600 v1/secrets.local.json`. На Windows файл лежит в папке пользователя,
+доступ наследуется от его профиля.
 
 ## Запуск
 
