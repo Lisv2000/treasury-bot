@@ -21,7 +21,7 @@
 `v1/secrets.local.json` (в .gitignore). Ключи: TINVEST_TOKEN, TG_BOT_TOKEN,
 TG_CHAT_ID, TREASURY_ACCOUNT_ID.
 """
-import json, os, sys
+import json, os, sys, time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
@@ -185,8 +185,13 @@ def safe_order(a, lots: int, op: str):
 
 
 def fact_price(a, op: str, minutes: int = 10) -> float:
-    """Фактическая средняя цена исполнения из операций брокера (не TP/SL)."""
-    ex = a.last_execution("TMON", op, minutes)
+    """Фактическая средняя цена исполнения из операций брокера (не TP/SL).
+
+    v1.13 (15.12): FIGI передаём явно — get_figi ищет только фьючерсы и для TMON
+    возвращает None, из-за чего цена продажи подменялась ценой покупки и доход
+    всегда был 0 (проверено: 10–15.12 реально +563 ₽, в журнале 0).
+    """
+    ex = a.last_execution("TMON", op, minutes, figi=FIGI_TMON)
     return float(ex["avg_price"]) if ex and ex.get("avg_price") else 0.0
 
 
@@ -229,6 +234,13 @@ def buy(a):
         print("⛔ Казначей: нет ask TMON (стакан пуст/рынок закрыт) — покупку пропускаю")
         journal({"action": "buy_skip", "reason": "no_ask", "free": free})
         return 0
+    # v1.13: защита от битого/устаревшего стакана — иначе qty = avail // 0.01 даст
+    # заявку на миллионы паёв. Разрешаем ask в коридоре ±10% от последней цены.
+    last = last_price(a)
+    if last > 0 and (ask < last * 0.9 or ask > last * 1.1):
+        print(f"⛔ Казначей: ask {ask:.4f} вне коридора от last {last:.4f} — покупку пропускаю")
+        journal({"action": "buy_skip", "reason": "bad_ask", "ask": ask, "last": last})
+        return 0
     # v1.11: free − заблокированные − маржа − ГО фьючерсов − 1% (решение владельца
     # 04.12 «как в приложении»; верифицировано 5/5 на отказах 03–04.12: заявка проходит,
     # если остаток ≥ маржа_до + |ГО|; сама покупка TMON добавляет 5% маржи уже после сделки).
@@ -249,7 +261,20 @@ def buy(a):
                  "blocked": blk, "go": go})
         print(f"⛔ Казначей: заявка Buy {qty:g} TMON не исполнилась")
         return 0
-    done = qty
+    # v1.13: факт исполнения — из позиции брокера, а не из предположения.
+    # Market-заявка может исполниться частично; раньше state писал qty вслепую.
+    done = 0
+    for _ in range(6):
+        done = int(tmon_pos(a))
+        if done >= qty:
+            break
+        time.sleep(1.5)
+    if done <= 0:
+        journal({"action": "buy_nofill", "lots": qty, "free": free, "ask": ask})
+        print(f"⛔ Казначей: заявка Buy {qty:g} TMON не исполнилась (позиция 0)")
+        return 0
+    if done < qty:
+        print(f"⚠️ Казначей: частичное исполнение — {done:g} из {qty:g} паёв")
     fact = fact_price(a, "Buy", 10) or ask
     st.update({
         "held": True, "lots": done, "buy_price": fact,
@@ -288,18 +313,36 @@ def sell(a, tag: str = "morning"):
     if not r:
         journal({"action": "sell_fail", "lots": lots, "tag": tag})
         return 0
+    # v1.13: проверяем фактическое исполнение (возможен частичный филл).
+    remaining = lots
+    for _ in range(6):
+        remaining = int(tmon_pos(a))
+        if remaining == 0:
+            break
+        time.sleep(1.5)
+    sold = lots - remaining
+    if sold <= 0:
+        journal({"action": "sell_nofill", "lots": lots, "tag": tag})
+        print(f"⛔ Казначей[{tag}]: заявка Sell {lots:g} TMON не исполнилась")
+        return 0
+    if remaining:
+        print(f"⚠️ Казначей[{tag}]: частичное исполнение — продано {sold:g}, осталось {remaining:g}")
     price = fact_price(a, "Sell") or st.get("buy_price", 0.0)
-    sell_sum = price * lots
+    sell_sum = price * sold
     buy_price = st.get("buy_price") or 0.0
     delta = (price - buy_price) / buy_price * 100.0 if buy_price else 0.0
-    profit = sell_sum - st.get("buy_sum", 0.0)
-    st.update({"held": False, "lots": 0, "buy_price": 0.0, "buy_sum": 0.0,
-               "bought_at": None, "bought_tag": ""})
+    profit = (price - buy_price) * sold if buy_price else 0.0
+    if remaining:
+        st.update({"held": True, "lots": remaining,
+                   "buy_sum": round(buy_price * remaining, 2)})
+    else:
+        st.update({"held": False, "lots": 0, "buy_price": 0.0, "buy_sum": 0.0,
+                   "bought_at": None, "bought_tag": ""})
     save_state(st)
-    journal({"action": "sell", "lots": lots, "price": price, "sum": sell_sum,
-             "profit": round(profit, 2), "pct": round(delta, 4), "tag": tag})
+    journal({"action": "sell", "lots": sold, "remaining": remaining, "price": price,
+             "sum": sell_sum, "profit": round(profit, 2), "pct": round(delta, 4), "tag": tag})
     who = "🛡" if tag == "safety" else "💸"
-    print(f"{who} Казначей[{tag}]: продано {lots:g} паёв TMON @ {price:.4f} = {sell_sum:,.2f} ₽ | "
+    print(f"{who} Казначей[{tag}]: продано {sold:g} паёв TMON @ {price:.4f} = {sell_sum:,.2f} ₽ | "
           f"доход {profit:+,.2f} ₽ ({delta:+.2f}%)")
     return 0
 
@@ -308,9 +351,11 @@ def status(a):
     free = rub_money(a)
     mg = margin_start(a)
     pos = tmon_pos(a)
-    print(f"[status] рубли={free:,.2f} | TMON-паёв={pos:g} | заблокировано={blocked_rub(a):,.2f} | "
-          f"старт.маржа={mg:,.2f} | ГО={go_futures(a):,.2f} | "
-          f"на вход (free−blk−маржа−ГО−1%)={free-blocked_rub(a)-mg-go_futures(a)-free*0.01:,.2f} ₽")
+    blk = blocked_rub(a)
+    go = go_futures(a)
+    print(f"[status] рубли={free:,.2f} | TMON-паёв={pos:g} | заблокировано={blk:,.2f} | "
+          f"старт.маржа={mg:,.2f} | ГО={go:,.2f} | "
+          f"на вход (free−blk−маржа−ГО−1%)={free-blk-mg-go-free*0.01:,.2f} ₽")
 
 
 def plan(a):
@@ -338,9 +383,11 @@ def main():
         return sell(a, "safety")
     elif action == "plan":
         return plan(a)
-    else:
+    elif action == "status":
         status(a)
         return 0
+    print(f"⛔ Казначей: неизвестный режим '{action}' (buy|sell|safety|status|plan)")
+    return 2
 
 
 if __name__ == "__main__":

@@ -507,10 +507,16 @@ class TInvestAPI:
         return cancelled
 
     # ─── Закрытие позиции ───
-    def last_execution(self, ticker: str, operation: str, minutes: int = 5) -> Dict:
+    def last_execution(self, ticker: str = None, operation: str = "Sell", minutes: int = 5,
+                       figi: str = None) -> Dict:
         """v7: фактическая средняя цена исполнения из операций брокера.
-        operation: 'Buy'/'Sell'; окно — последние N минут. None, если нет исполнений."""
-        figi = self.get_figi(ticker)
+        operation: 'Buy'/'Sell'; окно — последние N минут. None, если нет исполнений.
+
+        v8 (15.12.2026): можно передать figi напрямую. get_figi ищет ТОЛЬКО фьючерсы
+        (INSTRUMENT_TYPE_FUTURES), поэтому для фондов/акций (TMON и т.п.) он возвращал
+        None → last_execution всегда None → «доход 0» в Казначее.
+        """
+        figi = figi or self.get_figi(ticker)
         acc = self.ensure_account()
         if not figi or not acc:
             return None
